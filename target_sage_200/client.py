@@ -1,3 +1,5 @@
+from urllib.parse import urlparse
+
 from dateutil import parser
 from hotglue_singer_sdk.exceptions import FatalAPIError, RetriableAPIError
 from hotglue_singer_sdk.helpers._typing import (
@@ -23,6 +25,10 @@ def odata_string_literal(value):
 
 class RecordMappingError(Exception):
     """A record cannot be mapped onto Sage, naming the record and field at fault."""
+
+
+class UnsupportedEndpointError(FatalAPIError):
+    """Sage has no route for the requested endpoint on this installation."""
 
 
 def response_records(payload):
@@ -66,6 +72,23 @@ class Sage200Sink(HotglueSink):
         if self.config.get("is_standard") or self.config.get("is_professional") is False:
             return STANDARD_BASE_URL
         return PROFESSIONAL_BASE_URL
+
+    def unsupported_endpoint_message(self, response):
+        """Explain a Sage route miss, naming the endpoint that was requested."""
+        prefix = urlparse(self.base_url).path.rstrip("/")
+        path = urlparse(response.url).path
+        endpoint = path.split(prefix, 1)[-1].strip("/").split("/")[0]
+        
+        # If professional
+        if not (self.config.get("is_standard") or self.config.get("is_professional") is False):
+            return (
+                f"Your version of Sage 200 Professional may not support this endpoint: "
+                f"{endpoint} - please check your Professional installation version to "
+                "see if it is supported."
+            )
+
+        # If standard, return the response text
+        return response.text
 
     @property
     def http_headers(self):
@@ -115,6 +138,8 @@ class Sage200Sink(HotglueSink):
             raise RetriableAPIError(self.response_error_message(response), response)
         if 400 <= response.status_code < 500:
             body = (response.text or "").strip()
+            if "No HTTP resource was found" in body:
+                raise UnsupportedEndpointError(self.unsupported_endpoint_message(response))
             if not body:
                 body = self.response_error_message(response)
                 if response.status_code == 401:
