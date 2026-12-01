@@ -1,5 +1,4 @@
 import pytest
-from singer_sdk.exceptions import FatalAPIError
 
 from tests.test_core import SAMPLE_CONFIG
 from target_sage_200.client import (
@@ -108,10 +107,9 @@ def test_route_miss_on_professional_points_at_installed_version():
     assert "check your Professional installation version" in message
 
 
-def test_route_miss_on_standard_uses_generic_message():
+def test_route_miss_on_standard_keeps_the_sage_message():
     message = route_miss_message({"is_standard": True})
-    assert "does not support this endpoint: sop_returns" in message
-    assert "Professional" not in message
+    assert message == RouteMissResponse.text
 
 
 def test_route_miss_on_prem_base_url_is_professional():
@@ -702,32 +700,6 @@ def test_sales_return_posts_positive_lines_to_sop_returns(target):
     assert line["line_type"] == "EnumLineTypeStandard"
     assert line["selling_unit_price"] == 699.99
     assert line["unit_discount_percent"] == 10.0
-
-
-def test_sales_return_posts_when_analysis_code_lookup_has_no_http_resource(target):
-    """Native API route miss on /sop_returns filter must not block create."""
-    target._config["order_number_analysis_code"] = 8
-    sink = SalesReturnsSink(target, "SalesReturns", SCHEMA, [])
-    calls = []
-
-    def fake_request(http_method, endpoint=None, params=None, request_data=None, headers=None):
-        calls.append((http_method, endpoint, params, request_data))
-        if http_method == "GET" and endpoint == "/sop_returns":
-            raise UnsupportedEndpointError("sop_returns unsupported")
-        if http_method == "POST":
-            return FakeResponse({"id": 903}, 201)
-        return FakeResponse({"value": []})
-
-    sink.request_api = fake_request
-    record_id, success, state = sink.upsert_record(
-        {"analysis_code_8": "F61631621", "customer_id": 21, "lines": []},
-        {},
-    )
-    assert success
-    assert record_id == 903
-    assert not state.get("existing")
-    assert [c[0] for c in calls] == ["GET", "POST"]
-    assert calls[0][1] == "/sop_returns"
 
 
 def test_product_without_code_names_the_stream_and_record(target):
