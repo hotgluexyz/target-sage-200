@@ -1,6 +1,9 @@
-from singer_sdk.exceptions import FatalAPIError
-
-from target_sage_200.client import RecordMappingError, Sage200Sink, odata_string_literal
+from target_sage_200.client import (
+    RecordMappingError,
+    Sage200Sink,
+    UnsupportedEndpointError,
+    odata_string_literal,
+)
 
 
 def _as_datetime(value):
@@ -211,9 +214,7 @@ class SalesReturnsSink(SopDocumentSink):
         """
         try:
             return super().find_by_field(endpoint, field, value)
-        except FatalAPIError as exc:
-            if "No HTTP resource was found" not in str(exc):
-                raise
+        except UnsupportedEndpointError:
             return None
 
 
