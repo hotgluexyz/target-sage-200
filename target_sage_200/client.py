@@ -164,6 +164,10 @@ class Sage200Sink(HotglueSink):
 
     def update_state(self, state: dict, is_duplicate=False, **kwargs):
         """Surface an actionable message when Sage rejects Unit Selling Price changes."""
+        # Ids the SDK reads from snapshots are numpy scalars, which the target
+        # state cannot serialize; the document sinks return them as is.
+        if hasattr(state.get("id"), "item"):
+            state["id"] = state["id"].item()
         if not is_duplicate and not state.get("success", False):
             if self.is_unit_selling_price_permission_error(state.get("error")):
                 state["error"] = self.UNIT_SELLING_PRICE_PERMISSION_MESSAGE

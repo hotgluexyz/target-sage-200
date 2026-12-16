@@ -1,3 +1,6 @@
+import json
+
+import numpy
 import pytest
 from hotglue_singer_sdk.exceptions import FatalAPIError
 
@@ -395,6 +398,16 @@ def test_invoice_skips_post_when_snapshot_id_present(target):
     assert record_id == 1327
     assert state.get("existing")
     assert calls == []
+
+
+def test_snapshot_id_state_serializes(target):
+    """The SDK reads snapshot ids with pandas, so a rerun hands sinks numpy ids."""
+    sink = InvoicesSink(target, "Invoices", SCHEMA, [])
+    sink.init_state()
+    state = {"success": True, "hash": "h", "id": numpy.int64(1327), "externalId": "jl-1"}
+    sink.update_state(state, is_duplicate=True)
+    saved = json.loads(json.dumps(sink.latest_state))
+    assert saved["bookmarks"]["Invoices"][-1]["id"] == 1327
 
 
 def test_invoice_skips_post_when_posted_transaction_matches(target):
