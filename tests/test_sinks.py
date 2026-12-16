@@ -946,3 +946,13 @@ def test_sales_ledger_lines_post_their_cost_centre_and_department(target):
         {"order_number": "CN2", "customer_reference": "ABB001", "lines": [uncoded]}, {}
     )
     assert "nominal_analysis_items" not in record
+
+
+def test_customer_payment_terms_sent_as_whole_days(target):
+    """Sage rejects 30.0; sources built with pandas send whole numbers as floats."""
+    sink = CustomersSink(target, "Customers", SCHEMA, [])
+    record = sink.preprocess_record(
+        {"reference": "HAR001", "name": "Harbourside", "payment_term_days": 30.0}, {}
+    )
+    assert record["payment_terms_days"] == 30
+    assert isinstance(record["payment_terms_days"], int)

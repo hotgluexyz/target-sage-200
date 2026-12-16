@@ -79,12 +79,15 @@ class CustomersSink(Sage200Sink):
     identity_fields = ("reference", "name")
 
     def preprocess_record(self, record, context):
+        # Sage rejects 30.0 for this integer field, and Singer sources often send
+        # whole numbers as floats (pandas turns a column with gaps into floats).
+        days = record.get("payment_term_days")
         payload = {
             "reference": self.require(record, "reference"),
             "name": self.require(record, "name"),
             "vat_number": record.get("vat_number"),
             "telephone_subscriber_number": record.get("telephone"),
-            "payment_terms_days": record.get("payment_term_days"),
+            "payment_terms_days": int(days) if days is not None else None,
             "payment_terms_basis": (
                 "PaymentDueFromEndOfMonth"
                 if record.get("payment_term_option") == "DAYS_AFTER_BILL_MONTH"
