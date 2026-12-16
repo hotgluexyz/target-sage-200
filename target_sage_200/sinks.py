@@ -364,6 +364,9 @@ class PurchaseLedgerDocumentSink(LedgerDocumentSink):
             "nominal_analysis_items": self.nominal_analysis(record, supplier),
         }
         payload = self.clean_payload(payload)
+        # With Purchase Ledger authorisation on, Sage posts an unauthorised
+        # document to Unauthorised Purchases instead of its nominal analysis.
+        payload["is_authorised"] = self.config.get("authorise_purchase_documents", True)
         if record.get("id") is not None:
             payload["id"] = record["id"]
         return payload

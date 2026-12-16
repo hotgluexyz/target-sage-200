@@ -877,6 +877,7 @@ def test_purchase_invoice_posts_nominal_analysis_to_new_supplier(target):
         {"code": "44100", "cost_centre": "SAL", "value": 30.0},
         {"code": "41100", "value": 20.0},
     ]
+    assert record["is_authorised"] is True
     assert sink.upsert_record(record, {})[0] == 901
     lookup = next(c for c in calls if c[0] == "GET" and c[1] == "/purchase_posted_transactions")
     assert "supplier_id eq 55" in lookup[2]["$filter"]

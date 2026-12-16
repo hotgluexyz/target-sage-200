@@ -141,6 +141,7 @@ Sage product group whose type is Miscellaneous or Service/Labour.
 | `default_nominal_code` | no | When set, adds a nominal analysis row to ledger documents |
 | `import_as_sales_orders` | no (`false`) | Connect UI option. When true, ETL emits `SalesOrders` (line items) instead of `Invoices`. Credit notes are controlled separately. |
 | `import_credits_as_sales_returns` | no (`false`) | Connect UI option, independent of the above. When true, ETL emits `SalesReturns` (SOP returns, line items) instead of `CreditNotes`. A SOP return does not credit the customer account until processed in Sage. |
+| `authorise_purchase_documents` | no (`true`) | When Purchase Ledger authorisation is on in Sage, post purchase invoices and credit notes as authorised so they reach their nominal accounts. Set `false` to leave them in Unauthorised Purchases for approval in Sage. |
 | `update_existing_records` | no (`false`) | When true, refresh scalar fields on customers/products that already exist in Sage. Off by default so Sage-side values are not overwritten; matched records are skipped and only new ones created. |
 | `default_product_group` | no | Fallback product group when Fresho sends an empty group. Product type (stock vs non-stock) is inherited from this group's Sage type. |
 

@@ -102,6 +102,16 @@ class TargetSage200(TargetHotglue):
             ),
         ),
         th.Property(
+            "authorise_purchase_documents",
+            th.BooleanType,
+            description=(
+                "When Purchase Ledger authorisation is on in Sage, purchase invoices "
+                "and credit notes are posted as authorised, so they reach their "
+                "nominal accounts. Defaults to true; set false to leave them in "
+                "Unauthorised Purchases for approval in Sage."
+            ),
+        ),
+        th.Property(
             "import_as_sales_orders",
             th.BooleanType,
             description=(
