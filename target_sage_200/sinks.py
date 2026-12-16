@@ -79,12 +79,15 @@ class CustomersSink(Sage200Sink):
     identity_fields = ("reference", "name")
 
     def preprocess_record(self, record, context):
+        # Sage rejects 30.0 for this integer field, and Singer sources often send
+        # whole numbers as floats (pandas turns a column with gaps into floats).
+        days = record.get("payment_term_days")
         payload = {
             "reference": self.require(record, "reference"),
             "name": self.require(record, "name"),
             "vat_number": record.get("vat_number"),
             "telephone_subscriber_number": record.get("telephone"),
-            "payment_terms_days": record.get("payment_term_days"),
+            "payment_terms_days": int(days) if days is not None else None,
             "payment_terms_basis": (
                 "PaymentDueFromEndOfMonth"
                 if record.get("payment_term_option") == "DAYS_AFTER_BILL_MONTH"
@@ -100,6 +103,13 @@ class CustomersSink(Sage200Sink):
 
     def upsert_record(self, record, context):
         return self.upsert_by_field(record, "reference")
+
+
+class SuppliersSink(CustomersSink):
+    """Suppliers take the same fields as customers, on their own endpoint."""
+
+    name = "Suppliers"
+    endpoint = "/suppliers"
 
 
 class DocumentSink(Sage200Sink):
@@ -208,12 +218,16 @@ class LedgerDocumentSink(DocumentSink):
 
     Unlike sales orders, the ledger endpoints post a financial summary rather than
     product lines, so the ETL's lines are collapsed into a single goods and tax
-    total plus optional tax/nominal analysis rows.
+    total. When lines carry a nominal code (with optional cost centre and
+    department), they are also sent as nominal analysis, one item per account.
     """
 
-    # Value of sales_posted_transactions.trader_transaction_type for this sink's
+    # Value of the posted transaction's trader_transaction_type for this sink's
     # POST endpoint (/sales_invoices vs /sales_credit_notes).
     posted_transaction_type = None
+    # Where posted documents are listed, and the account they post to.
+    posted_transactions_endpoint = "/sales_posted_transactions"
+    account_id_field = "customer_id"
 
     @staticmethod
     def goods_value(lines):
@@ -225,6 +239,51 @@ class LedgerDocumentSink(DocumentSink):
             float(line.get("quantity") or 0) * float(line.get("unit_price") or 0)
             for line in lines
         ))
+
+    def nominal_analysis(self, record, account):
+        """One analysis item per nominal account, with lines on it summed.
+
+        A line without a nominal code posts to ``default_nominal_code`` when set,
+        else to the customer's or supplier's default nominal account.
+        """
+        if self.config.get("default_nominal_code"):
+            default = (self.config["default_nominal_code"], None, None)
+        else:
+            default = (
+                account.get("default_nominal_code_reference"),
+                account.get("default_nominal_code_cost_centre") or None,
+                account.get("default_nominal_code_department") or None,
+            )
+        totals = {}
+        for position, line in enumerate(record.get("lines") or [], start=1):
+            if line.get("nominal_code"):
+                key = (
+                    line["nominal_code"],
+                    line.get("cost_centre") or None,
+                    line.get("department") or None,
+                )
+            elif default[0]:
+                key = default
+            else:
+                raise RecordMappingError(
+                    f"{self.name} record ({self.record_label(record)}) line {position} "
+                    "has no nominal code, and the account has no default nominal account"
+                )
+            totals[key] = totals.get(key, 0) + self.goods_value([line])
+        # clean_payload does not reach into lists, and Sage rejects nulls.
+        return [
+            {
+                key: value
+                for key, value in (
+                    ("code", code),
+                    ("cost_centre", cost_centre),
+                    ("department", department),
+                    ("value", total),
+                )
+                if value is not None
+            }
+            for (code, cost_centre, department), total in totals.items()
+        ]
 
     def preprocess_record(self, record, context):
         lines = record.get("lines") or []
@@ -241,9 +300,11 @@ class LedgerDocumentSink(DocumentSink):
         }
         # Do not send tax_analysis_items on create: Sage rejects them without an id
         # (SageNullFieldException). A goods/tax total alone is enough to post.
-        nominal = self.config.get("default_nominal_code")
-        if nominal:
-            payload["nominal_analysis_items"] = [{"code": nominal, "goods_value": goods}]
+        # Without any coding, Sage posts to the customer's default nominal account.
+        if self.config.get("default_nominal_code") or any(
+            line.get("nominal_code") for line in lines
+        ):
+            payload["nominal_analysis_items"] = self.nominal_analysis(record, customer)
         payload = self.clean_payload(payload)
         if record.get("id") is not None:
             payload["id"] = record["id"]
@@ -254,13 +315,13 @@ class LedgerDocumentSink(DocumentSink):
         if record.get("id") is not None:
             return record["id"], True, {"existing": True}
         reference = record.get("reference")
-        customer_id = record.get("customer_id")
-        if reference and customer_id is not None:
+        account_id = record.get(self.account_id_field)
+        if reference and account_id is not None:
             existing = self.lookup(
-                "/sales_posted_transactions",
+                self.posted_transactions_endpoint,
                 (
                     f"reference eq {odata_string_literal(reference)} and "
-                    f"customer_id eq {customer_id} and "
+                    f"{self.account_id_field} eq {account_id} and "
                     f"trader_transaction_type eq "
                     f"{odata_string_literal(self.posted_transaction_type)}"
                 ),
@@ -280,4 +341,58 @@ class InvoicesSink(LedgerDocumentSink):
 class CreditNotesSink(LedgerDocumentSink):
     name = "CreditNotes"
     endpoint = "/sales_credit_notes"
+    posted_transaction_type = "TradingAccountEntryTypeCreditNote"
+
+
+class PurchaseLedgerDocumentSink(LedgerDocumentSink):
+    """Shared mapping for purchase invoices and credit notes.
+
+    Like the sales ledger documents, these post goods and tax totals, here to a
+    supplier account. Each line's nominal account is also sent as nominal
+    analysis, so costs land where the source coded them. A line without a
+    nominal code posts to the supplier's default nominal account, cost centre and
+    department.
+    """
+
+    identity_fields = ("reference", "supplier_reference")
+    posted_transactions_endpoint = "/purchase_posted_transactions"
+    account_id_field = "supplier_id"
+
+    def preprocess_record(self, record, context):
+        supplier = self.require_by_field(
+            "/suppliers",
+            "reference",
+            self.require(record, "supplier_reference"),
+            "Supplier",
+            hint="the Suppliers stream creates it earlier in the same job, so check "
+            "that stream for errors",
+        )
+        lines = record.get("lines") or []
+        payload = {
+            "supplier_id": supplier["id"],
+            "reference": record.get("reference"),
+            "second_reference": record.get("second_reference"),
+            "transaction_date": _as_datetime(record.get("transaction_date")),
+            "document_goods_value": self.goods_value(lines),
+            "document_tax_value": abs(sum(float(line.get("tax") or 0) for line in lines)),
+            "nominal_analysis_items": self.nominal_analysis(record, supplier),
+        }
+        payload = self.clean_payload(payload)
+        # With Purchase Ledger authorisation on, Sage posts an unauthorised
+        # document to Unauthorised Purchases instead of its nominal analysis.
+        payload["is_authorised"] = self.config.get("authorise_purchase_documents", True)
+        if record.get("id") is not None:
+            payload["id"] = record["id"]
+        return payload
+
+
+class PurchaseInvoicesSink(PurchaseLedgerDocumentSink):
+    name = "PurchaseInvoices"
+    endpoint = "/purchase_invoices"
+    posted_transaction_type = "TradingAccountEntryTypeInvoice"
+
+
+class PurchaseCreditNotesSink(PurchaseLedgerDocumentSink):
+    name = "PurchaseCreditNotes"
+    endpoint = "/purchase_credit_notes"
     posted_transaction_type = "TradingAccountEntryTypeCreditNote"

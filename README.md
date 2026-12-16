@@ -64,8 +64,8 @@ Paths come from the environment: `base_input_dir` (default `./sync-output`),
 | `auth.py` | OAuth refresh against `id.sage.com`, writing the rotated token back to the config file. |
 
 Sinks are processed in the order listed in `SINK_TYPES` so that dependencies exist
-before they are referenced: product categories, then products, then customers, then
-documents.
+before they are referenced: product categories, then products, then customers and
+suppliers, then documents.
 
 Sage has no upsert endpoint, so `upsert_by_field` looks the record up by its natural
 key with an OData `$filter` and `POST`s a new one when there is no match. A match is
@@ -99,10 +99,21 @@ Documents behave differently from the master data:
   (goods/tax totals) to the customer account — not a printable SOP invoice with
   product lines. The ETL still carries per-line detail on the Singer record, but
   the sink collapses those lines into `document_goods_value` /
-  `document_tax_value`. Posted documents show up under Transaction Enquiry, not
+  `document_tax_value`. Lines that carry a `nominal_code` (with optional
+  `cost_centre` and `department`) are also sent as nominal analysis, summed per
+  account; uncoded lines then post to the customer's default nominal account.
+  Posted documents show up under Transaction Enquiry, not
   as SOP invoices. There is no Sage 200 API for multi-line SOP invoices; use
   `import_as_sales_orders` instead. These are post-only: Sage returns a `urn`
   instead of an `id`.
+- **Purchase invoices and credit notes** (`/purchase_invoices`,
+  `/purchase_credit_notes`) share `PurchaseLedgerDocumentSink` and post the same
+  kind of goods/tax summary to a supplier account, found by `supplier_reference`.
+  Each line's `nominal_code` (with optional `cost_centre` and `department`) is
+  sent as nominal analysis, with lines on the same account summed. A line without
+  a nominal code posts to the supplier's default nominal account, cost centre and
+  department; the record fails, naming the line, when the supplier has none.
+  Suppliers (`/suppliers`) take the same fields as customers.
 
 The choice between a ledger document and a SOP document is not only about line
 detail. A sales ledger invoice or credit note hits the customer account as soon as
@@ -130,9 +141,10 @@ Sage product group whose type is Miscellaneous or Service/Labour.
 | `company_id` | yes | Sent as the `X-Company` header |
 | `is_standard` | no (`false`) | Connect UI option. `true` for Sage 200 Standard; off/absent uses Professional (formerly Extra). Wrong choice surfaces as "no sites found" at authorisation. |
 | `base_url` | no | Explicit API root, overriding `is_standard`. Only needed outside the UK, where the region segment differs from both defaults. |
-| `default_nominal_code` | no | When set, adds a nominal analysis row to ledger documents |
+| `default_nominal_code` | no | Nominal account for ledger document lines that carry no `nominal_code`, instead of the customer's or supplier's default |
 | `import_as_sales_orders` | no (`false`) | Connect UI option. When true, ETL emits `SalesOrders` (line items) instead of `Invoices`. Credit notes are controlled separately. |
 | `import_credits_as_sales_returns` | no (`false`) | Connect UI option, independent of the above. When true, ETL emits `SalesReturns` (SOP returns, line items) instead of `CreditNotes`. A SOP return does not credit the customer account until processed in Sage. |
+| `authorise_purchase_documents` | no (`true`) | When Purchase Ledger authorisation is on in Sage, post purchase invoices and credit notes as authorised so they reach their nominal accounts. Set `false` to leave them in Unauthorised Purchases for approval in Sage. |
 | `update_existing_records` | no (`false`) | When true, refresh scalar fields on customers/products that already exist in Sage. Off by default so Sage-side values are not overwritten; matched records are skipped and only new ones created. |
 | `default_product_group` | no | Fallback product group when Fresho sends an empty group. Product type (stock vs non-stock) is inherited from this group's Sage type. |
 

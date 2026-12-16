@@ -7,8 +7,11 @@ from target_sage_200.sinks import (
     InvoicesSink,
     ProductCategoriesSink,
     ProductsSink,
+    PurchaseCreditNotesSink,
+    PurchaseInvoicesSink,
     SalesOrdersSink,
     SalesReturnsSink,
+    SuppliersSink,
 )
 
 # Hotglue connect UI often stores typed number fields as strings.
@@ -39,10 +42,13 @@ class TargetSage200(TargetHotglue):
         ProductCategoriesSink,
         ProductsSink,
         CustomersSink,
+        SuppliersSink,
         SalesOrdersSink,
         SalesReturnsSink,
         InvoicesSink,
         CreditNotesSink,
+        PurchaseInvoicesSink,
+        PurchaseCreditNotesSink,
     ]
     config_jsonschema = th.PropertiesList(
         th.Property("client_id", th.StringType, required=True),
@@ -93,6 +99,16 @@ class TargetSage200(TargetHotglue):
                 "so details maintained in Sage (customer name, VAT number, payment "
                 "terms) are not overwritten; matched records are left untouched and "
                 "only new ones are created."
+            ),
+        ),
+        th.Property(
+            "authorise_purchase_documents",
+            th.BooleanType,
+            description=(
+                "When Purchase Ledger authorisation is on in Sage, purchase invoices "
+                "and credit notes are posted as authorised, so they reach their "
+                "nominal accounts. Defaults to true; set false to leave them in "
+                "Unauthorised Purchases for approval in Sage."
             ),
         ),
         th.Property(
