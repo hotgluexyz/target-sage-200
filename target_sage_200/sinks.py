@@ -215,7 +215,8 @@ class LedgerDocumentSink(DocumentSink):
 
     Unlike sales orders, the ledger endpoints post a financial summary rather than
     product lines, so the ETL's lines are collapsed into a single goods and tax
-    total plus optional tax/nominal analysis rows.
+    total. When lines carry a nominal code (with optional cost centre and
+    department), they are also sent as nominal analysis, one item per account.
     """
 
     # Value of the posted transaction's trader_transaction_type for this sink's
@@ -236,6 +237,51 @@ class LedgerDocumentSink(DocumentSink):
             for line in lines
         ))
 
+    def nominal_analysis(self, record, account):
+        """One analysis item per nominal account, with lines on it summed.
+
+        A line without a nominal code posts to ``default_nominal_code`` when set,
+        else to the customer's or supplier's default nominal account.
+        """
+        if self.config.get("default_nominal_code"):
+            default = (self.config["default_nominal_code"], None, None)
+        else:
+            default = (
+                account.get("default_nominal_code_reference"),
+                account.get("default_nominal_code_cost_centre") or None,
+                account.get("default_nominal_code_department") or None,
+            )
+        totals = {}
+        for position, line in enumerate(record.get("lines") or [], start=1):
+            if line.get("nominal_code"):
+                key = (
+                    line["nominal_code"],
+                    line.get("cost_centre") or None,
+                    line.get("department") or None,
+                )
+            elif default[0]:
+                key = default
+            else:
+                raise RecordMappingError(
+                    f"{self.name} record ({self.record_label(record)}) line {position} "
+                    "has no nominal code, and the account has no default nominal account"
+                )
+            totals[key] = totals.get(key, 0) + self.goods_value([line])
+        # clean_payload does not reach into lists, and Sage rejects nulls.
+        return [
+            {
+                key: value
+                for key, value in (
+                    ("code", code),
+                    ("cost_centre", cost_centre),
+                    ("department", department),
+                    ("value", total),
+                )
+                if value is not None
+            }
+            for (code, cost_centre, department), total in totals.items()
+        ]
+
     def preprocess_record(self, record, context):
         lines = record.get("lines") or []
         goods = self.goods_value(lines)
@@ -251,9 +297,11 @@ class LedgerDocumentSink(DocumentSink):
         }
         # Do not send tax_analysis_items on create: Sage rejects them without an id
         # (SageNullFieldException). A goods/tax total alone is enough to post.
-        nominal = self.config.get("default_nominal_code")
-        if nominal:
-            payload["nominal_analysis_items"] = [{"code": nominal, "goods_value": goods}]
+        # Without any coding, Sage posts to the customer's default nominal account.
+        if self.config.get("default_nominal_code") or any(
+            line.get("nominal_code") for line in lines
+        ):
+            payload["nominal_analysis_items"] = self.nominal_analysis(record, customer)
         payload = self.clean_payload(payload)
         if record.get("id") is not None:
             payload["id"] = record["id"]
@@ -306,43 +354,6 @@ class PurchaseLedgerDocumentSink(LedgerDocumentSink):
     identity_fields = ("reference", "supplier_reference")
     posted_transactions_endpoint = "/purchase_posted_transactions"
     account_id_field = "supplier_id"
-
-    def nominal_analysis(self, record, supplier):
-        default = (
-            supplier.get("default_nominal_code_reference"),
-            supplier.get("default_nominal_code_cost_centre") or None,
-            supplier.get("default_nominal_code_department") or None,
-        )
-        totals = {}
-        for position, line in enumerate(record.get("lines") or [], start=1):
-            if line.get("nominal_code"):
-                account = (
-                    line["nominal_code"],
-                    line.get("cost_centre") or None,
-                    line.get("department") or None,
-                )
-            elif default[0]:
-                account = default
-            else:
-                raise RecordMappingError(
-                    f"{self.name} record ({self.record_label(record)}) line {position} "
-                    "has no nominal code, and the supplier has no default nominal account"
-                )
-            totals[account] = totals.get(account, 0) + self.goods_value([line])
-        # clean_payload does not reach into lists, and Sage rejects nulls.
-        return [
-            {
-                key: value
-                for key, value in (
-                    ("code", code),
-                    ("cost_centre", cost_centre),
-                    ("department", department),
-                    ("value", total),
-                )
-                if value is not None
-            }
-            for (code, cost_centre, department), total in totals.items()
-        ]
 
     def preprocess_record(self, record, context):
         supplier = self.require_by_field(

@@ -99,7 +99,10 @@ Documents behave differently from the master data:
   (goods/tax totals) to the customer account — not a printable SOP invoice with
   product lines. The ETL still carries per-line detail on the Singer record, but
   the sink collapses those lines into `document_goods_value` /
-  `document_tax_value`. Posted documents show up under Transaction Enquiry, not
+  `document_tax_value`. Lines that carry a `nominal_code` (with optional
+  `cost_centre` and `department`) are also sent as nominal analysis, summed per
+  account; uncoded lines then post to the customer's default nominal account.
+  Posted documents show up under Transaction Enquiry, not
   as SOP invoices. There is no Sage 200 API for multi-line SOP invoices; use
   `import_as_sales_orders` instead. These are post-only: Sage returns a `urn`
   instead of an `id`.
@@ -138,7 +141,7 @@ Sage product group whose type is Miscellaneous or Service/Labour.
 | `company_id` | yes | Sent as the `X-Company` header |
 | `is_standard` | no (`false`) | Connect UI option. `true` for Sage 200 Standard; off/absent uses Professional (formerly Extra). Wrong choice surfaces as "no sites found" at authorisation. |
 | `base_url` | no | Explicit API root, overriding `is_standard`. Only needed outside the UK, where the region segment differs from both defaults. |
-| `default_nominal_code` | no | When set, adds a nominal analysis row to ledger documents |
+| `default_nominal_code` | no | Nominal account for ledger document lines that carry no `nominal_code`, instead of the customer's or supplier's default |
 | `import_as_sales_orders` | no (`false`) | Connect UI option. When true, ETL emits `SalesOrders` (line items) instead of `Invoices`. Credit notes are controlled separately. |
 | `import_credits_as_sales_returns` | no (`false`) | Connect UI option, independent of the above. When true, ETL emits `SalesReturns` (SOP returns, line items) instead of `CreditNotes`. A SOP return does not credit the customer account until processed in Sage. |
 | `authorise_purchase_documents` | no (`true`) | When Purchase Ledger authorisation is on in Sage, post purchase invoices and credit notes as authorised so they reach their nominal accounts. Set `false` to leave them in Unauthorised Purchases for approval in Sage. |

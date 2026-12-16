@@ -899,3 +899,50 @@ def test_purchase_credit_note_without_any_nominal_account_names_the_line(target)
             },
             {},
         )
+
+
+def test_sales_ledger_lines_post_their_cost_centre_and_department(target):
+    """Coded lines keep their account; uncoded ones fall back to the customer's."""
+
+    def fake_request(http_method, endpoint=None, params=None, request_data=None, headers=None):
+        if endpoint == "/customers":
+            return FakeResponse(
+                {
+                    "value": [
+                        {
+                            "id": 21,
+                            "reference": "ABB001",
+                            "default_nominal_code_reference": "31100",
+                            "default_nominal_code_cost_centre": "SAL",
+                            "default_nominal_code_department": "ADM",
+                        }
+                    ]
+                }
+            )
+        return FakeResponse({"value": []})
+
+    sink = CreditNotesSink(target, "CreditNotes", SCHEMA, [])
+    sink.request_api = fake_request
+    coded = {
+        "discounted_line_total": 20.0,
+        "tax": 4.0,
+        "nominal_code": "31100",
+        "cost_centre": "SAL",
+        "department": "BES",
+    }
+    uncoded = {"discounted_line_total": 5.0, "tax": 1.0}
+    record = sink.preprocess_record(
+        {"order_number": "CN1", "customer_reference": "ABB001", "lines": [coded, uncoded, coded]},
+        {},
+    )
+    assert record["nominal_analysis_items"] == [
+        {"code": "31100", "cost_centre": "SAL", "department": "BES", "value": 40.0},
+        {"code": "31100", "cost_centre": "SAL", "department": "ADM", "value": 5.0},
+    ]
+    assert record["document_goods_value"] == 45.0
+
+    # Without any coding Sage applies the customer's default itself.
+    record = sink.preprocess_record(
+        {"order_number": "CN2", "customer_reference": "ABB001", "lines": [uncoded]}, {}
+    )
+    assert "nominal_analysis_items" not in record
