@@ -7,8 +7,11 @@ from target_sage_200.sinks import (
     InvoicesSink,
     ProductCategoriesSink,
     ProductsSink,
+    PurchaseCreditNotesSink,
+    PurchaseInvoicesSink,
     SalesOrdersSink,
     SalesReturnsSink,
+    SuppliersSink,
 )
 
 # Hotglue connect UI often stores typed number fields as strings.
@@ -39,10 +42,13 @@ class TargetSage200(TargetHotglue):
         ProductCategoriesSink,
         ProductsSink,
         CustomersSink,
+        SuppliersSink,
         SalesOrdersSink,
         SalesReturnsSink,
         InvoicesSink,
         CreditNotesSink,
+        PurchaseInvoicesSink,
+        PurchaseCreditNotesSink,
     ]
     config_jsonschema = th.PropertiesList(
         th.Property("client_id", th.StringType, required=True),

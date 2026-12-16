@@ -102,6 +102,13 @@ class CustomersSink(Sage200Sink):
         return self.upsert_by_field(record, "reference")
 
 
+class SuppliersSink(CustomersSink):
+    """Suppliers take the same fields as customers, on their own endpoint."""
+
+    name = "Suppliers"
+    endpoint = "/suppliers"
+
+
 class DocumentSink(Sage200Sink):
     """Shared customer resolution for the streams that post a document."""
 
@@ -211,9 +218,12 @@ class LedgerDocumentSink(DocumentSink):
     total plus optional tax/nominal analysis rows.
     """
 
-    # Value of sales_posted_transactions.trader_transaction_type for this sink's
+    # Value of the posted transaction's trader_transaction_type for this sink's
     # POST endpoint (/sales_invoices vs /sales_credit_notes).
     posted_transaction_type = None
+    # Where posted documents are listed, and the account they post to.
+    posted_transactions_endpoint = "/sales_posted_transactions"
+    account_id_field = "customer_id"
 
     @staticmethod
     def goods_value(lines):
@@ -254,13 +264,13 @@ class LedgerDocumentSink(DocumentSink):
         if record.get("id") is not None:
             return record["id"], True, {"existing": True}
         reference = record.get("reference")
-        customer_id = record.get("customer_id")
-        if reference and customer_id is not None:
+        account_id = record.get(self.account_id_field)
+        if reference and account_id is not None:
             existing = self.lookup(
-                "/sales_posted_transactions",
+                self.posted_transactions_endpoint,
                 (
                     f"reference eq {odata_string_literal(reference)} and "
-                    f"customer_id eq {customer_id} and "
+                    f"{self.account_id_field} eq {account_id} and "
                     f"trader_transaction_type eq "
                     f"{odata_string_literal(self.posted_transaction_type)}"
                 ),
@@ -280,4 +290,92 @@ class InvoicesSink(LedgerDocumentSink):
 class CreditNotesSink(LedgerDocumentSink):
     name = "CreditNotes"
     endpoint = "/sales_credit_notes"
+    posted_transaction_type = "TradingAccountEntryTypeCreditNote"
+
+
+class PurchaseLedgerDocumentSink(LedgerDocumentSink):
+    """Shared mapping for purchase invoices and credit notes.
+
+    Like the sales ledger documents, these post goods and tax totals, here to a
+    supplier account. Each line's nominal account is also sent as nominal
+    analysis, so costs land where the source coded them. A line without a
+    nominal code posts to the supplier's default nominal account, cost centre and
+    department.
+    """
+
+    identity_fields = ("reference", "supplier_reference")
+    posted_transactions_endpoint = "/purchase_posted_transactions"
+    account_id_field = "supplier_id"
+
+    def nominal_analysis(self, record, supplier):
+        default = (
+            supplier.get("default_nominal_code_reference"),
+            supplier.get("default_nominal_code_cost_centre") or None,
+            supplier.get("default_nominal_code_department") or None,
+        )
+        totals = {}
+        for position, line in enumerate(record.get("lines") or [], start=1):
+            if line.get("nominal_code"):
+                account = (
+                    line["nominal_code"],
+                    line.get("cost_centre") or None,
+                    line.get("department") or None,
+                )
+            elif default[0]:
+                account = default
+            else:
+                raise RecordMappingError(
+                    f"{self.name} record ({self.record_label(record)}) line {position} "
+                    "has no nominal code, and the supplier has no default nominal account"
+                )
+            totals[account] = totals.get(account, 0) + self.goods_value([line])
+        # clean_payload does not reach into lists, and Sage rejects nulls.
+        return [
+            {
+                key: value
+                for key, value in (
+                    ("code", code),
+                    ("cost_centre", cost_centre),
+                    ("department", department),
+                    ("value", total),
+                )
+                if value is not None
+            }
+            for (code, cost_centre, department), total in totals.items()
+        ]
+
+    def preprocess_record(self, record, context):
+        supplier = self.require_by_field(
+            "/suppliers",
+            "reference",
+            self.require(record, "supplier_reference"),
+            "Supplier",
+            hint="the Suppliers stream creates it earlier in the same job, so check "
+            "that stream for errors",
+        )
+        lines = record.get("lines") or []
+        payload = {
+            "supplier_id": supplier["id"],
+            "reference": record.get("reference"),
+            "second_reference": record.get("second_reference"),
+            "transaction_date": _as_datetime(record.get("transaction_date")),
+            "document_goods_value": self.goods_value(lines),
+            "document_tax_value": abs(sum(float(line.get("tax") or 0) for line in lines)),
+            "nominal_analysis_items": self.nominal_analysis(record, supplier),
+        }
+        payload = self.clean_payload(payload)
+        if record.get("id") is not None:
+            payload["id"] = record["id"]
+        return payload
+
+
+class PurchaseInvoicesSink(PurchaseLedgerDocumentSink):
+    name = "PurchaseInvoices"
+    endpoint = "/purchase_invoices"
+    posted_transaction_type = "TradingAccountEntryTypeInvoice"
+
+
+class PurchaseCreditNotesSink(PurchaseLedgerDocumentSink):
+    name = "PurchaseCreditNotes"
+    endpoint = "/purchase_credit_notes"
     posted_transaction_type = "TradingAccountEntryTypeCreditNote"

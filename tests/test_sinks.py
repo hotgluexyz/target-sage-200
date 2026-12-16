@@ -19,8 +19,11 @@ from target_sage_200.sinks import (
     InvoicesSink,
     ProductCategoriesSink,
     ProductsSink,
+    PurchaseCreditNotesSink,
+    PurchaseInvoicesSink,
     SalesOrdersSink,
     SalesReturnsSink,
+    SuppliersSink,
 )
 from target_sage_200.target import TargetSage200
 
@@ -822,3 +825,76 @@ def test_sales_return_is_registered_on_target():
     assert "order_number_analysis_code" in TargetSage200.config_jsonschema["properties"]
     assert "ref_analysis_code" in TargetSage200.config_jsonschema["properties"]
     assert "allow_sop_pricing" not in TargetSage200.config_jsonschema["properties"]
+
+
+def test_purchase_invoice_posts_nominal_analysis_to_new_supplier(target):
+    """A supplier created earlier in the run supplies its Sage default nominal."""
+    calls = []
+
+    def fake_request(http_method, endpoint=None, params=None, request_data=None, headers=None):
+        calls.append((http_method, endpoint, params, request_data))
+        if http_method == "POST" and endpoint == "/suppliers":
+            # Sage returns the created supplier with the defaults it filled in.
+            return FakeResponse(
+                {
+                    "id": 55,
+                    "reference": "SUP01",
+                    "default_nominal_code_reference": "44100",
+                    "default_nominal_code_cost_centre": "SAL",
+                    "default_nominal_code_department": "",
+                },
+                201,
+            )
+        if http_method == "POST":
+            return FakeResponse({"urn": 901}, 201)
+        return FakeResponse({"value": []})
+
+    suppliers = SuppliersSink(target, "Suppliers", SCHEMA, [])
+    suppliers.request_api = fake_request
+    payload = suppliers.preprocess_record({"reference": "SUP01", "name": "Supplier 1"}, {})
+    assert suppliers.upsert_record(payload, {})[0] == 55
+
+    sink = PurchaseInvoicesSink(target, "PurchaseInvoices", SCHEMA, [])
+    sink.request_api = fake_request
+    record = sink.preprocess_record(
+        {
+            "reference": "INV-9",
+            "second_reference": "PO7",
+            "supplier_reference": "SUP01",
+            "transaction_date": "2026-12-15",
+            "lines": [
+                {"discounted_line_total": 30.0, "tax": 6.0},
+                {"discounted_line_total": 12.5, "tax": 0.0, "nominal_code": "41100"},
+                {"discounted_line_total": 7.5, "tax": 1.5, "nominal_code": "41100"},
+            ],
+        },
+        {},
+    )
+    assert record["supplier_id"] == 55
+    assert record["document_goods_value"] == 50.0
+    assert record["document_tax_value"] == 7.5
+    assert record["nominal_analysis_items"] == [
+        {"code": "44100", "cost_centre": "SAL", "value": 30.0},
+        {"code": "41100", "value": 20.0},
+    ]
+    assert sink.upsert_record(record, {})[0] == 901
+    lookup = next(c for c in calls if c[0] == "GET" and c[1] == "/purchase_posted_transactions")
+    assert "supplier_id eq 55" in lookup[2]["$filter"]
+    assert "TradingAccountEntryTypeInvoice" in lookup[2]["$filter"]
+
+
+def test_purchase_credit_note_without_any_nominal_account_names_the_line(target):
+    sink = PurchaseCreditNotesSink(target, "PurchaseCreditNotes", SCHEMA, [])
+    sink.request_api = lambda *a, **k: FakeResponse({"value": [{"id": 7, "reference": "SUP02"}]})
+    with pytest.raises(RecordMappingError, match="line 2 has no nominal code"):
+        sink.preprocess_record(
+            {
+                "reference": "CR-1",
+                "supplier_reference": "SUP02",
+                "lines": [
+                    {"discounted_line_total": 5.0, "nominal_code": "41100"},
+                    {"discounted_line_total": 2.0},
+                ],
+            },
+            {},
+        )

@@ -64,8 +64,8 @@ Paths come from the environment: `base_input_dir` (default `./sync-output`),
 | `auth.py` | OAuth refresh against `id.sage.com`, writing the rotated token back to the config file. |
 
 Sinks are processed in the order listed in `SINK_TYPES` so that dependencies exist
-before they are referenced: product categories, then products, then customers, then
-documents.
+before they are referenced: product categories, then products, then customers and
+suppliers, then documents.
 
 Sage has no upsert endpoint, so `upsert_by_field` looks the record up by its natural
 key with an OData `$filter` and `POST`s a new one when there is no match. A match is
@@ -103,6 +103,14 @@ Documents behave differently from the master data:
   as SOP invoices. There is no Sage 200 API for multi-line SOP invoices; use
   `import_as_sales_orders` instead. These are post-only: Sage returns a `urn`
   instead of an `id`.
+- **Purchase invoices and credit notes** (`/purchase_invoices`,
+  `/purchase_credit_notes`) share `PurchaseLedgerDocumentSink` and post the same
+  kind of goods/tax summary to a supplier account, found by `supplier_reference`.
+  Each line's `nominal_code` (with optional `cost_centre` and `department`) is
+  sent as nominal analysis, with lines on the same account summed. A line without
+  a nominal code posts to the supplier's default nominal account, cost centre and
+  department; the record fails, naming the line, when the supplier has none.
+  Suppliers (`/suppliers`) take the same fields as customers.
 
 The choice between a ledger document and a SOP document is not only about line
 detail. A sales ledger invoice or credit note hits the customer account as soon as

@@ -307,5 +307,8 @@ class Sage200Sink(HotglueSink):
         resp = self.request_api("POST", endpoint=self.endpoint, request_data=record)
         body = resp.json()
         record_id = body.get("id") if isinstance(body, dict) else None
-        Sage200Sink._cache[(self.endpoint, filter_expr)] = {**record, "id": record_id}
+        # Cache Sage's copy, which carries the defaults Sage filled in (such as a
+        # supplier's default nominal account) that later sinks in the run read.
+        created = body if isinstance(body, dict) else {}
+        Sage200Sink._cache[(self.endpoint, filter_expr)] = {**record, **created, "id": record_id}
         return record_id, True, {}
